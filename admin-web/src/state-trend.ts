@@ -9,7 +9,35 @@ export const dimensions = [
   {key:'motivation',label:'行動への意欲',color:'#777fb0',low:'全くしたくない',high:'非常にしたい'},
 ] as const;
 type AxisKey = typeof dimensions[number]['key'];
-export type TrendPoint = {id:string; conversationId:string; createdAt:string|null; emotionState: Record<string,unknown>|null;content?:string|null;displayHeldAxes?:AxisKey[]};
+export type TrendPoint = {id:string; conversationId:string; createdAt:string|null; emotionState: Record<string,unknown>|null;content?:string|null;displayHeldAxes?:AxisKey[];emotionReplyContext?:unknown};
+
+const replyStrategyLabels:Record<string,string> = {
+  reduce_burden:'行動や選択の負担を抑える',organize_concern:'本人が話した心配を整理する',
+  share_positive:'楽しい場面や良さを広げる',explore_interest:'関心のある話を掘り下げる',
+  support_action:'本人が望む次の一歩を支える',invite_connection:'人物や思い出の話をたどる',
+  receive_discomfort:'不快な出来事を受け止める',follow_calm_pace:'落ち着いた話の流れを大切にする',
+};
+type ReplyContext = {source:'current'|'previous'|'none';generationSource:'openai'|'fallback';observedAt:string|null;scores:Record<AxisKey,number|null>|null;strategies:string[]};
+// Treat the audit as a snapshot of the generation input, independently of the chart's held values.
+export function replyContext(point:TrendPoint):ReplyContext|null {
+  const raw=point.emotionReplyContext;
+  if(!raw || typeof raw!=='object' || Array.isArray(raw)) return null;
+  const record=raw as Record<string,unknown>;
+  if(record.version!=='emotion-reply-v1' || record.replyToMessageId!==point.id ||
+    typeof record.source!=='string' || !['current','previous','none'].includes(record.source) ||
+    typeof record.generationSource!=='string' || !['openai','fallback'].includes(record.generationSource)) return null;
+  if(record.source!=='none' && (typeof record.sourceMessageId!=='string' ||
+    (record.source==='current' && record.sourceMessageId!==point.id) ||
+    typeof record.observedAt!=='string' || !Number.isFinite(Date.parse(record.observedAt)))) return null;
+  if(!Array.isArray(record.strategies) || !record.strategies.every(key=>typeof key==='string' && Object.hasOwn(replyStrategyLabels,key))) return null;
+  if(record.source==='none') return record.scores===null && record.strategies.length===0
+    ? {source:'none',generationSource:record.generationSource as ReplyContext['generationSource'],observedAt:null,scores:null,strategies:[]} : null;
+  if(!record.scores || typeof record.scores!=='object' || Array.isArray(record.scores)) return null;
+  const scores=record.scores as Record<AxisKey,number|null>;
+  if(!dimensions.every(({key})=>scores[key]===null || (typeof scores[key]==='number' && Number.isFinite(scores[key]) && scores[key]!>=-1 && scores[key]!<=1))) return null;
+  return {source:record.source as ReplyContext['source'],generationSource:record.generationSource as ReplyContext['generationSource'],
+    observedAt:record.observedAt as string,scores,strategies:record.strategies as string[]};
+}
 type Analysis = {version?:string;source?:string;axes?:Record<string,{status?:string;reason?:string;previousMessageId?:string|null}>};
 const analysis = (point:TrendPoint|undefined) => point?.emotionState?._analysis as Analysis | undefined;
 const originalAxes = new Set<string>(['loneliness','anxiety','positive_affect','interest']);
@@ -122,6 +150,21 @@ function svg<K extends keyof SVGElementTagNameMap>(tag:K,attrs:Record<string,str
   for(const [key,value] of Object.entries(attrs)) node.setAttribute(key,String(value));
   if(text !== undefined) node.textContent = text;return node;
 }
+function renderReplyContext(container:HTMLElement, point:TrendPoint) {
+  container.replaceChildren(html('h3','返答に渡した感情'));
+  const context=replyContext(point);
+  if(!context) {container.append(html('p','この返答の感情参照記録はありません。旧形式の履歴や未完了の返答から、使用した値を推測しません。','muted small'));return;}
+  if(context.generationSource==='fallback') {
+    container.append(html('p','返答生成に失敗したため、感情を反映した返答は提供されていません。','muted small'));return;
+  }
+  if(context.source==='none') {container.append(html('p','利用できる推定がなく、感情ベクトルは渡していません。','muted small'));return;}
+  const values=dimensions.filter(({key})=>context.scores?.[key]!==null);
+  if(!values.length) {container.append(html('p','今回の発話は全軸が未推定のため、感情ベクトルは渡していません。','muted small'));return;}
+  container.append(html('p',`${context.source==='current'?'今回の発話の推定':'過去の発話の推定（30分以内）'} · ${formatDate(context.observedAt)}`,'muted small'));
+  container.append(html('p',values.map(({key,label})=>`${label} ${displayScore(context.scores![key])}`).join(' ／ '),'small'));
+  container.append(html('p',context.strategies.length ? `応答の参考方針：${context.strategies.map(key=>replyStrategyLabels[key]).join(' ／ ')}` : '追加の応答方針はありません。推定値を参考情報として渡しています。','small'));
+  container.append(html('p','返答生成に渡した参考情報です。AIの判断理由や、方針どおりに応答したことを示すものではありません。グラフ表示用の前回値補完とは別の記録です。','muted small'));
+}
 export function renderStateTrend(container:HTMLElement, input:TrendPoint[]|undefined, truncated:boolean) {
   container.replaceChildren();
   const title = html('div',undefined,'section-heading');
@@ -148,11 +191,12 @@ export function renderStateTrend(container:HTMLElement, input:TrendPoint[]|undef
   const slider = html('input');slider.id = 'trend-position';slider.type = 'range';slider.min='0';slider.max=String(points.length-1);slider.disabled=points.length===1;
   const selectedDate = html('p',undefined,'muted small');
   const selectedContent = html('blockquote',undefined,'trend-utterance');
+  const replyContextPanel = html('div',undefined,'emotion-reply-context');
   selectedContent.setAttribute('aria-label','全グラフで選択中の発言');
   const visibleRange = html('p',undefined,'muted small');
   visibleRange.setAttribute('aria-live','polite');
   selectedHeading.setAttribute('aria-live','polite');
-  detail.append(heading,rangeLabel,slider,selectedDate,selectedContent,visibleRange);
+  detail.append(heading,rangeLabel,slider,selectedDate,selectedContent,replyContextPanel,visibleRange);
   const select = (next:number,key:AxisKey|null=null) => {index = Math.max(0,Math.min(points.length-1,next));activeAxis=key;update();};
   previousButton.addEventListener('click',()=>select(index-1));nextButton.addEventListener('click',()=>select(index+1));slider.addEventListener('input',()=>select(Number(slider.value)));
   function update() {
@@ -171,6 +215,7 @@ export function renderStateTrend(container:HTMLElement, input:TrendPoint[]|undef
     slider.setAttribute('aria-valuetext',`${index+1}番目の発話、${formatDate(selected.createdAt)}`);
     selectedDate.textContent = formatDate(selected.createdAt);charts.replaceChildren();
     selectedContent.textContent=selected.content || 'この発言の本文は取得できませんでした。';
+    renderReplyContext(replyContextPanel,selected);
     for(const {key,label,color,low,high} of dimensions) {
       if(key === 'interest') continue;
       const currentScore = score(selected,key), previousScore = score(previous,key);

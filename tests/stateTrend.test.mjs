@@ -1,7 +1,32 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {chronologicalPoints,trendGeometry,trendWindow,score,axisLabel,estimateOrigin,withHeldScores} from '../admin-web/src/state-trend.ts';
+import {chronologicalPoints,trendGeometry,trendWindow,score,axisLabel,estimateOrigin,withHeldScores,replyContext} from '../admin-web/src/state-trend.ts';
 const point = (id,value,conversationId='c') => ({id,conversationId,createdAt:`2026-10-13T00:0${id}:00Z`,emotionState:{interest:value}});
+
+const replyAudit = (id,source='current') => ({version:'emotion-reply-v1',replyToMessageId:id,source,
+  sourceMessageId:source==='current'?id:'origin',observedAt:'2026-11-19T01:00:00Z',generationSource:'openai',
+  scores:Object.fromEntries(['positive_affect','interest','anxiety','loneliness','valence','arousal','energy','motivation'].map(key=>[key,key==='interest'?.75:null])),strategies:['explore_interest']});
+
+test('reply audit remains a frozen generation snapshot when chart values are held',()=>{
+  const raw=[evidencePoint('origin',0,.5),{...evidencePoint('gap',1,null),emotionReplyContext:replyAudit('gap','previous')}];
+  const points=withHeldScores(raw);
+  assert.equal(score(points[1],'energy'),.5);
+  assert.equal(replyContext(points[1]).scores.energy,null);
+  assert.equal(replyContext(points[1]).scores.interest,.75);
+  assert.equal(replyContext(points[1]).source,'previous');
+  assert.equal(raw[1].emotionState.energy,null);
+});
+
+test('reply audit rejects mismatched messages, unknown fields and malformed scores without guessing',()=>{
+  const entry={...point('a',.5),emotionReplyContext:replyAudit('a')};
+  assert.ok(replyContext(entry));
+  for(const change of [{version:'future'},{replyToMessageId:'other'},{sourceMessageId:'other'},{source:{toString:null}},
+    {strategies:['<img onerror=alert(1)>']},{generationSource:'unknown'},{observedAt:'bad'},
+    {scores:{interest:.5}},{scores:{...entry.emotionReplyContext.scores,interest:2}}]) {
+    assert.equal(replyContext({...entry,emotionReplyContext:{...entry.emotionReplyContext,...change}}),null);
+  }
+  assert.equal(replyContext(point('a',.5)),null);
+});
 test('history sorts chronologically without mutating input or reordering tied and unknown dates',()=>{
   const points=[point('2',.5),{...point('missing',.5),createdAt:null},point('0',.5),{...point('invalid',.5),createdAt:'invalid'},point('1',.5),{...point('tie',.5),createdAt:point('1',.5).createdAt}];
   const original=[...points];

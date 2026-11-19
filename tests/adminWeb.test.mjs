@@ -60,6 +60,26 @@ const sample = uid => ({uid,loginId:uid,date:'2026-10-13',conversationId:'c1',co
 const healthSnapshot = (id,data) => ({docs:id ? [{id,data:()=>data}] : []});
 const descendants = node => [node,...node.children.flatMap(descendants)];
 
+test('reply panel shows actual generation input independently of later analysis and clears on selection',async()=>{
+  const {el,requests,submit}=await setup();
+  el('target-login-id').value='target';submit();
+  const keys=['positive_affect','interest','anxiety','loneliness','valence','arousal','energy','motivation'];
+  const audit={version:'emotion-reply-v1',replyToMessageId:'new',source:'previous',sourceMessageId:'old',
+    observedAt:'2026-11-19T01:00:00Z',generationSource:'openai',
+    scores:Object.fromEntries(keys.map(key=>[key,key==='anxiety'?.75:null])),strategies:['organize_concern']};
+  requests[0].resolve({data:{...sample('target'),emotionHistory:[
+    {id:'old',conversationId:'c1',createdAt:'2026-11-19T01:00:00Z',emotionState:null},
+    {id:'new',conversationId:'c1',createdAt:'2026-11-19T01:01:00Z',emotionState:{anxiety:-1},emotionReplyContext:audit},
+  ]}});await tick();
+  const panel=()=>descendants(el('state-trend')).find(node=>node.className==='emotion-reply-context');
+  const text=()=>descendants(panel()).map(node=>node.textContent).join(' ');
+  assert.match(text(),/過去の発話の推定/);assert.match(text(),/不安 \+0.75/);
+  assert.match(text(),/心配を整理/);assert.doesNotMatch(text(),/不安 −1.00/);
+  const previous=descendants(el('state-trend')).find(node=>node.tagName==='button' && node.textContent==='前へ');
+  previous.listeners.click();assert.match(text(),/感情参照記録はありません/);
+  assert.doesNotMatch(text(),/不安 \+0.75/);
+});
+
 test('selected-day intraday charts switch metrics locally and clear on date reload or logout',async()=>{
   const {el,requests,healthRequests,submit,tokenListener}=await setup();
   el('body-tab').listeners.click();
