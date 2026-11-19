@@ -38,7 +38,7 @@ export function replyContext(point:TrendPoint):ReplyContext|null {
   return {source:record.source as ReplyContext['source'],generationSource:record.generationSource as ReplyContext['generationSource'],
     observedAt:record.observedAt as string,scores,strategies:record.strategies as string[]};
 }
-type Analysis = {version?:string;source?:string;axes?:Record<string,{status?:string;reason?:string;previousMessageId?:string|null}>};
+type Analysis = {version?:string;source?:string;axes?:Record<string,{status?:string;reason?:string;previousMessageId?:string|null;explanation?:unknown}>};
 const analysis = (point:TrendPoint|undefined) => point?.emotionState?._analysis as Analysis | undefined;
 const originalAxes = new Set<string>(['loneliness','anxiety','positive_affect','interest']);
 export function score(point: TrendPoint | undefined, key: AxisKey): number | null {
@@ -136,6 +136,19 @@ export function estimateOrigin(points:TrendPoint[], index:number, key:AxisKey):T
   }
   return null;
 }
+// Explanations belong to the original estimate, never to a display-only held value.
+export function estimateExplanation(points:TrendPoint[], index:number, key:AxisKey):{excerpt:string;summary:string;origin:TrendPoint}|null {
+  const origin=estimateOrigin(points,index,key);
+  const metadata=analysis(origin ?? undefined), axis=metadata?.axes?.[key];
+  if(!origin || metadata?.source!=='openai' || axis?.status!=='estimated') return null;
+  const raw=axis.explanation;
+  if(!raw || typeof raw!=='object' || Array.isArray(raw)) return null;
+  const record=raw as Record<string,unknown>;
+  if(typeof record.excerpt!=='string' || typeof record.summary!=='string') return null;
+  const excerpt=record.excerpt.trim(), summary=record.summary.trim();
+  if(!excerpt || !summary || excerpt.length>120 || summary.length>120 || !origin.content?.includes(excerpt)) return null;
+  return {excerpt,summary,origin};
+}
 export function closeStateTrendPopup(container:HTMLElement) {
   container.querySelector<HTMLElement>('.trend-popover')?.hidePopover();
 }
@@ -149,6 +162,17 @@ function svg<K extends keyof SVGElementTagNameMap>(tag:K,attrs:Record<string,str
   const node = document.createElementNS('http://www.w3.org/2000/svg',tag);
   for(const [key,value] of Object.entries(attrs)) node.setAttribute(key,String(value));
   if(text !== undefined) node.textContent = text;return node;
+}
+function renderAxisExplanation(container:HTMLElement, points:TrendPoint[], index:number, key:AxisKey) {
+  const point=points[index];
+  if(score(point,key)===null) {container.append(html('p',axisLabel(point,key),'muted small'));return;}
+  const explanation=estimateExplanation(points,index,key);
+  const held=analysis(point)?.axes?.[key]?.status==='held';
+  if(!explanation) {
+    container.append(html('p',held ? '元の推定理由は取得した履歴に記録されていません。' : 'この記録には推定理由が保存されていません。','muted small'));return;
+  }
+  if(held) container.append(html('p',`前回値の元になった推定 · ${formatDate(explanation.origin.createdAt)}。今回の発話の推定理由ではありません。`,'muted small'));
+  container.append(html('blockquote',explanation.excerpt,'emotion-evidence-quote'),html('p',explanation.summary,'emotion-evidence-summary'));
 }
 function renderReplyContext(container:HTMLElement, point:TrendPoint) {
   container.replaceChildren(html('h3','返答に渡した感情'));
@@ -191,12 +215,16 @@ export function renderStateTrend(container:HTMLElement, input:TrendPoint[]|undef
   const slider = html('input');slider.id = 'trend-position';slider.type = 'range';slider.min='0';slider.max=String(points.length-1);slider.disabled=points.length===1;
   const selectedDate = html('p',undefined,'muted small');
   const selectedContent = html('blockquote',undefined,'trend-utterance');
+  const explanationsPanel = html('details',undefined,'emotion-explanations');
+  const explanationsBody = html('div',undefined,'emotion-explanation-rows');
+  explanationsPanel.append(html('summary','感情推定の根拠（8軸）'),
+    html('p','推定時に保存した発言の抜粋と短い説明です。本人の感情を確定する情報ではありません。理由の記録がない過去データは補完しません。','muted small'),explanationsBody);
   const replyContextPanel = html('div',undefined,'emotion-reply-context');
   selectedContent.setAttribute('aria-label','全グラフで選択中の発言');
   const visibleRange = html('p',undefined,'muted small');
   visibleRange.setAttribute('aria-live','polite');
   selectedHeading.setAttribute('aria-live','polite');
-  detail.append(heading,rangeLabel,slider,selectedDate,selectedContent,replyContextPanel,visibleRange);
+  detail.append(heading,rangeLabel,slider,selectedDate,selectedContent,explanationsPanel,replyContextPanel,visibleRange);
   const select = (next:number,key:AxisKey|null=null) => {index = Math.max(0,Math.min(points.length-1,next));activeAxis=key;update();};
   previousButton.addEventListener('click',()=>select(index-1));nextButton.addEventListener('click',()=>select(index+1));slider.addEventListener('input',()=>select(Number(slider.value)));
   function update() {
@@ -216,6 +244,12 @@ export function renderStateTrend(container:HTMLElement, input:TrendPoint[]|undef
     selectedDate.textContent = formatDate(selected.createdAt);charts.replaceChildren();
     selectedContent.textContent=selected.content || 'この発言の本文は取得できませんでした。';
     renderReplyContext(replyContextPanel,selected);
+    explanationsBody.replaceChildren();
+    for(const {key,label} of dimensions) {
+      const row=html('div',undefined,'emotion-explanation-row');
+      row.append(html('h4',`${label} ${displayScore(score(selected,key))}`));
+      renderAxisExplanation(row,points,index,key);explanationsBody.append(row);
+    }
     for(const {key,label,color,low,high} of dimensions) {
       if(key === 'interest') continue;
       const currentScore = score(selected,key), previousScore = score(previous,key);
@@ -280,7 +314,9 @@ export function renderStateTrend(container:HTMLElement, input:TrendPoint[]|undef
         body.append(html('p',formatDate(origin.createdAt),'muted small'),html('blockquote',origin.content || '元の発言の本文は取得できませんでした。','popover-utterance'));
       } else body.append(html('p','取得済みの履歴では、元の推定発言を確認できません。','muted small'));
     }
-    body.append(html('p','保存された発言と推定状態を表示しています。AIの判断理由を説明するものではありません。','popover-note'));
+    body.append(html('h4','推定した理由'));
+    renderAxisExplanation(body,points,index,key);
+    body.append(html('p','推定時に保存した短い説明です。本人の感情を確定する情報ではありません。理由の記録がない過去データは補完しません。','popover-note'));
     popup.append(heading,body);
     popup.showPopover();
     const target=anchor.getBoundingClientRect(), box=popup.getBoundingClientRect();

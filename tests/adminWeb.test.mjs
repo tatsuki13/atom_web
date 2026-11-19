@@ -60,6 +60,42 @@ const sample = uid => ({uid,loginId:uid,date:'2026-10-13',conversationId:'c1',co
 const healthSnapshot = (id,data) => ({docs:id ? [{id,data:()=>data}] : []});
 const descendants = node => [node,...node.children.flatMap(descendants)];
 
+test('emotion evidence renders stored explanations and literal quotes in all-axis details and held-point popups',async()=>{
+  const {el,requests,submit}=await setup();
+  el('target-login-id').value='target';submit();
+  const excerpt='<img src=x onerror=alert(1)>';
+  const summary='花を見て楽しいと現在の喜びを述べているため。';
+  const original={id:'origin',conversationId:'c1',createdAt:'2026-11-19T01:00:00Z',content:excerpt+'楽しい',
+    emotionState:{positive_affect:.5,_analysis:{version:'context-v4',source:'openai',axes:{positive_affect:{status:'estimated',reason:'estimated',previousMessageId:null,explanation:{excerpt,summary}}}}}};
+  const pending={id:'held',conversationId:'c1',createdAt:'2026-11-19T01:01:00Z',content:'うん',
+    emotionState:{positive_affect:null,_analysis:{version:'context-v4',source:'openai',axes:{positive_affect:{status:'unestimated',reason:'insufficient_evidence',previousMessageId:null}}}}};
+  requests[0].resolve({data:{...sample('target'),emotionHistory:[original,pending]}});await tick();
+  const nodes=()=>descendants(el('state-trend'));
+  const panel=()=>nodes().find(node=>node.className==='emotion-explanations');
+  const text=()=>descendants(panel()).map(node=>node.textContent).join(' ');
+  assert.match(text(),/感情推定の根拠（8軸）/);assert.match(text(),/今回の発話の推定理由ではありません/);
+  assert.ok(text().includes(summary));
+  assert.equal(descendants(panel()).filter(node=>node.className==='emotion-explanation-row').length,8);
+  assert.equal(descendants(panel()).find(node=>node.className==='emotion-evidence-quote').textContent,excerpt);
+  assert.equal(nodes().some(node=>node.tagName==='img'),false);
+  nodes().find(node=>node.attributes.points!==undefined && node.attributes.role==='button').listeners.click();
+  const popup=el('state-trend').querySelector('.trend-popover');
+  assert.ok(descendants(popup).some(node=>node.textContent===summary));
+  const slider=nodes().find(node=>node.id==='trend-position');slider.value='0';slider.listeners.input();
+  assert.ok(text().includes(summary));assert.doesNotMatch(text(),/今回の発話の推定理由ではありません/);
+});
+
+test('old or ungrounded emotion reasons are marked unavailable without breaking the chart',async()=>{
+  const {el,requests,submit}=await setup();el('target-login-id').value='target';submit();
+  requests[0].resolve({data:{...sample('target'),emotionHistory:[{id:'old',conversationId:'c1',createdAt:'2026-11-19T01:00:00Z',content:'こんにちは',
+    emotionState:{positive_affect:.5,_analysis:{version:'context-v4',source:'openai',axes:{positive_affect:{status:'estimated',explanation:{excerpt:'存在しない発言',summary:'表示してはいけない理由'}}}}}}]}});await tick();
+  const nodes=descendants(el('state-trend'));
+  const panel=nodes.find(node=>node.className==='emotion-explanations');
+  const text=descendants(panel).map(node=>node.textContent).join(' ');
+  assert.match(text,/推定理由が保存されていません/);assert.ok(!text.includes('表示してはいけない理由'));
+  assert.ok(nodes.some(node=>node.attributes.cx!==undefined && node.attributes.role==='button'));
+});
+
 test('reply panel shows actual generation input independently of later analysis and clears on selection',async()=>{
   const {el,requests,submit}=await setup();
   el('target-login-id').value='target';submit();

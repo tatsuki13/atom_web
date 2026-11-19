@@ -1,7 +1,32 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {chronologicalPoints,trendGeometry,trendWindow,score,axisLabel,estimateOrigin,withHeldScores,replyContext} from '../admin-web/src/state-trend.ts';
+import {chronologicalPoints,trendGeometry,trendWindow,score,axisLabel,estimateOrigin,withHeldScores,replyContext,estimateExplanation} from '../admin-web/src/state-trend.ts';
 const point = (id,value,conversationId='c') => ({id,conversationId,createdAt:`2026-10-13T00:0${id}:00Z`,emotionState:{interest:value}});
+
+const explainedPoint = (id='origin') => ({...point(id,.5),content:'その話を詳しく聞きたい',emotionState:{interest:.5,
+  _analysis:{version:'context-v4',source:'openai',axes:{interest:{status:'estimated',reason:'estimated',previousMessageId:null,
+    explanation:{excerpt:'詳しく聞きたい',summary:'話題への強い関心を表明しているため。'}}}}}});
+
+test('emotion explanations follow the original estimate through held values without assigning a new reason',()=>{
+  const original=explainedPoint();
+  const pending={...point('next',null),createdAt:'2026-11-19T01:00:00Z',content:'うん',emotionState:{interest:null,
+    _analysis:{version:'context-v4',source:'openai',axes:{interest:{status:'unestimated',reason:'insufficient_evidence',previousMessageId:null}}}}};
+  original.createdAt='2026-11-19T00:59:00Z';
+  const points=withHeldScores([original,pending]);
+  assert.equal(estimateExplanation(points,1,'interest').origin.id,'origin');
+  assert.equal(estimateExplanation(points,1,'interest').excerpt,'詳しく聞きたい');
+  assert.equal(pending.emotionState._analysis.axes.interest.explanation,undefined);
+  assert.equal(estimateExplanation(points.slice(1),0,'interest'),null);
+});
+
+test('missing, mismatched or malformed explanations never turn into invented reasons',()=>{
+  for(const explanation of [null,{},'説明',{excerpt:'言っていない',summary:'説明'},
+    {excerpt:'詳しく聞きたい',summary:''},{excerpt:'詳しく聞きたい',summary:'長'.repeat(121)}]) {
+    const entry=explainedPoint();entry.emotionState._analysis.axes.interest.explanation=explanation;
+    assert.equal(estimateExplanation([entry],0,'interest'),null);
+  }
+  assert.equal(estimateExplanation([point('old',.5)],0,'interest'),null);
+});
 
 const replyAudit = (id,source='current') => ({version:'emotion-reply-v1',replyToMessageId:id,source,
   sourceMessageId:source==='current'?id:'origin',observedAt:'2026-11-19T01:00:00Z',generationSource:'openai',
