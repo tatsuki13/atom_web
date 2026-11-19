@@ -60,6 +60,42 @@ const sample = uid => ({uid,loginId:uid,date:'2026-10-13',conversationId:'c1',co
 const healthSnapshot = (id,data) => ({docs:id ? [{id,data:()=>data}] : []});
 const descendants = node => [node,...node.children.flatMap(descendants)];
 
+test('reply inspection connects literal reply, frozen emotions, exact guidance, prompt and regeneration results',async()=>{
+  const {el,requests,submit,tokenListener}=await setup();el('target-login-id').value='target';submit();
+  const keys=['positive_affect','interest','anxiety','loneliness','valence','arousal','energy','motivation'];
+  const trace={version:'reply-generation-v1',replyToMessageId:'current',path:'text',model:'test-generation-model',generationSource:'openai',historyMessageCount:3,memoryCount:1,
+    emotionPrompt:'<script>保存された感情の指示</script>',attempts:[{attempt:1,result:'rejected',reason:'memory_save_notice_invalid'},{attempt:2,result:'accepted',reason:null}],deliveryStatus:'completed',validationReason:null};
+  requests[0].resolve({data:{...sample('target'),emotionHistory:[{id:'current',conversationId:'c1',createdAt:'2026-11-19T01:00:00Z',content:'今はもう安心した',emotionState:{anxiety:-1},
+    emotionReplyContext:{version:'emotion-reply-v1',replyToMessageId:'current',source:'previous',sourceMessageId:'earlier',observedAt:'2026-11-19T00:59:00Z',generationSource:'openai',
+      sourceContent:'明日がとても不安',scores:Object.fromEntries(keys.map(key=>[key,key==='anxiety'?.75:null])),strategies:['organize_concern'],guidance:['本人が望むときに心配を一つずつ整理する。'],explanations:{anxiety:{excerpt:'とても不安',summary:'強い不安の表明。'}}},
+    reply:{id:'response',content:'<img src=x onerror=alert(1)>覚えておくね。',createdAt:'2026-11-19T01:00:01Z',trace}}]}});await tick();
+  const panel=descendants(el('state-trend')).find(node=>node.className==='emotion-reply-context');
+  const nodes=descendants(panel),text=nodes.map(node=>node.textContent).join(' ');
+  assert.match(text,/実際の返答/);assert.ok(text.includes('明日がとても不安'));assert.match(text,/不安 \+0.75/);assert.doesNotMatch(text,/不安 −1.00/);
+  assert.ok(text.includes('本人が望むときに心配を一つずつ整理する。'));assert.ok(text.includes('強い不安の表明。'));
+  assert.match(text,/test-generation-model/);assert.match(text,/1回目：検証で不採用/);assert.match(text,/2回目：検証に合格/);
+  assert.ok(nodes.some(node=>node.tagName==='pre' && node.textContent===trace.emotionPrompt));
+  assert.equal(nodes.some(node=>node.tagName==='script' || node.tagName==='img'),false);
+  assert.equal(descendants(nodes.find(node=>node.className==='reply-emotion-table')).filter(node=>node.tagName==='tr').length,9);
+  await tokenListener(null);assert.equal(el('state-trend').children.length,0);
+});
+
+test('fallback and safety reply inspection preserves actual recorded outcome without claiming successful generation',async()=>{
+  const {el,requests,submit}=await setup();el('target-login-id').value='target';submit();
+  const trace={version:'reply-generation-v1',replyToMessageId:'fallback',path:'text',model:'test-model',generationSource:'fallback',historyMessageCount:0,memoryCount:0,
+    emotionPrompt:null,attempts:[{attempt:1,result:'error',reason:'generation_error'}],deliveryStatus:'completed',validationReason:null};
+  requests[0].resolve({data:{...sample('target'),emotionHistory:[
+    {id:'safety',conversationId:'c1',createdAt:'2026-11-19T01:00:00Z',emotionState:null,reply:{content:'安全対応の返答',trace:{...trace,replyToMessageId:'safety',path:'safety',generationSource:'safety',model:null,attempts:[]}}},
+    {id:'fallback',conversationId:'c1',createdAt:'2026-11-19T01:01:00Z',emotionState:null,reply:{content:'代替の返答',trace}},
+  ]}});await tick();
+  const panel=()=>descendants(el('state-trend')).find(node=>node.className==='emotion-reply-context');
+  const text=()=>descendants(panel()).map(node=>node.textContent).join(' ');
+  assert.match(text(),/生成APIの呼び出しに失敗/);assert.match(text(),/代替文を返しました/);
+  descendants(el('state-trend')).find(node=>node.textContent==='前へ').listeners.click();
+  assert.match(text(),/安全対応のため、感情ベクトルを参照せず/);assert.match(text(),/安全対応の専用返答/);
+  assert.doesNotMatch(text(),/生成APIの呼び出しに失敗/);
+});
+
 test('emotion evidence renders stored explanations and literal quotes in all-axis details and held-point popups',async()=>{
   const {el,requests,submit}=await setup();
   el('target-login-id').value='target';submit();

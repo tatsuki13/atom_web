@@ -1,7 +1,28 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {chronologicalPoints,trendGeometry,trendWindow,score,axisLabel,estimateOrigin,withHeldScores,replyContext,estimateExplanation} from '../admin-web/src/state-trend.ts';
+import {chronologicalPoints,trendGeometry,trendWindow,score,axisLabel,estimateOrigin,withHeldScores,replyContext,estimateExplanation,generationTrace} from '../admin-web/src/state-trend.ts';
 const point = (id,value,conversationId='c') => ({id,conversationId,createdAt:`2026-10-13T00:0${id}:00Z`,emotionState:{interest:value}});
+
+test('generation trace validates linkage and recorded outcomes without coercing malformed data',()=>{
+  const trace={version:'reply-generation-v1',replyToMessageId:'a',path:'text',generationSource:'openai',model:'test-model',historyMessageCount:2,memoryCount:0,
+    emotionPrompt:'保存された指示',attempts:[{attempt:1,result:'accepted',reason:null}],deliveryStatus:'completed',validationReason:null};
+  const entry={...point('a',.5),reply:{content:'返答',trace}};
+  assert.equal(generationTrace(entry).attempts.length,1);
+  for(const change of [{version:'future'},{replyToMessageId:'other'},{path:{toString:null}},{historyMessageCount:-1},
+    {emotionPrompt:123},{model:[]},{attempts:[{attempt:0,result:'accepted',reason:null}]},{attempts:null},{deliveryStatus:'unknown'}]) {
+    assert.equal(generationTrace({...entry,reply:{trace:{...trace,...change}}}),null);
+  }
+  assert.equal(generationTrace(point('a',.5)),null);
+});
+
+test('reply source explanations use the frozen source text and never borrow a later analysis',()=>{
+  const audit={...replyAudit('a'),sourceContent:'もっと聞きたい',guidance:['その話題を広げる'],explanations:{interest:{excerpt:'聞きたい',summary:'関心を表明しているため。'}}};
+  const entry={...point('a',-1),content:'今は聞きたくない',emotionReplyContext:audit};
+  assert.equal(replyContext(entry).explanations.interest.excerpt,'聞きたい');
+  assert.equal(replyContext(entry).scores.interest,.75);
+  const invalid={...audit,explanations:{interest:{excerpt:'存在しない発言',summary:'不正な根拠'}}};
+  assert.deepEqual(replyContext({...entry,emotionReplyContext:invalid}).explanations,{});
+});
 
 const explainedPoint = (id='origin') => ({...point(id,.5),content:'その話を詳しく聞きたい',emotionState:{interest:.5,
   _analysis:{version:'context-v4',source:'openai',axes:{interest:{status:'estimated',reason:'estimated',previousMessageId:null,

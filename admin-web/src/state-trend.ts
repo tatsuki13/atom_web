@@ -9,7 +9,7 @@ export const dimensions = [
   {key:'motivation',label:'行動への意欲',color:'#777fb0',low:'全くしたくない',high:'非常にしたい'},
 ] as const;
 type AxisKey = typeof dimensions[number]['key'];
-export type TrendPoint = {id:string; conversationId:string; createdAt:string|null; emotionState: Record<string,unknown>|null;content?:string|null;displayHeldAxes?:AxisKey[];emotionReplyContext?:unknown};
+export type TrendPoint = {id:string; conversationId:string; createdAt:string|null; emotionState: Record<string,unknown>|null;content?:string|null;displayHeldAxes?:AxisKey[];emotionReplyContext?:unknown;reply?:unknown};
 
 const replyStrategyLabels:Record<string,string> = {
   reduce_burden:'行動や選択の負担を抑える',organize_concern:'本人が話した心配を整理する',
@@ -17,7 +17,8 @@ const replyStrategyLabels:Record<string,string> = {
   support_action:'本人が望む次の一歩を支える',invite_connection:'人物や思い出の話をたどる',
   receive_discomfort:'不快な出来事を受け止める',follow_calm_pace:'落ち着いた話の流れを大切にする',
 };
-type ReplyContext = {source:'current'|'previous'|'none';generationSource:'openai'|'fallback';observedAt:string|null;scores:Record<AxisKey,number|null>|null;strategies:string[]};
+type ReplyContext = {source:'current'|'previous'|'none';generationSource:'openai'|'fallback';observedAt:string|null;scores:Record<AxisKey,number|null>|null;strategies:string[];
+  sourceMessageId?:string|null;sourceContent?:string|null;guidance?:string[];explanations?:Record<string,{excerpt:string;summary:string}>};
 // Treat the audit as a snapshot of the generation input, independently of the chart's held values.
 export function replyContext(point:TrendPoint):ReplyContext|null {
   const raw=point.emotionReplyContext;
@@ -35,8 +36,40 @@ export function replyContext(point:TrendPoint):ReplyContext|null {
   if(!record.scores || typeof record.scores!=='object' || Array.isArray(record.scores)) return null;
   const scores=record.scores as Record<AxisKey,number|null>;
   if(!dimensions.every(({key})=>scores[key]===null || (typeof scores[key]==='number' && Number.isFinite(scores[key]) && scores[key]!>=-1 && scores[key]!<=1))) return null;
+  const sourceContent=typeof record.sourceContent==='string'?record.sourceContent:null;
+  const guidance=Array.isArray(record.guidance) && record.guidance.length===record.strategies.length && record.guidance.every(value=>typeof value==='string' && value.length<=1000) ? record.guidance as string[] : undefined;
+  const explanations:Record<string,{excerpt:string;summary:string}>={};
+  const stored=record.explanations && typeof record.explanations==='object' ? record.explanations as Record<string,unknown> : {};
+  for(const {key} of dimensions) {
+    const raw=stored[key];if(scores[key]===null || !raw || typeof raw!=='object') continue;
+    const item=raw as Record<string,unknown>;
+    if(typeof item.excerpt==='string' && item.excerpt.trim() && item.excerpt.length<=120 && typeof item.summary==='string' && item.summary.trim() && item.summary.length<=120 && sourceContent?.includes(item.excerpt)) explanations[key]={excerpt:item.excerpt,summary:item.summary};
+  }
   return {source:record.source as ReplyContext['source'],generationSource:record.generationSource as ReplyContext['generationSource'],
-    observedAt:record.observedAt as string,scores,strategies:record.strategies as string[]};
+    observedAt:record.observedAt as string,scores,strategies:record.strategies as string[],sourceMessageId:record.sourceMessageId as string,
+    sourceContent,guidance,explanations};
+}
+
+const validationLabels:Record<string,string>={empty_response:'返答が空でした',unsupported_memory_claim:'記憶への言及に根拠がありませんでした',
+  missing_clarification:'必要な対象確認がありませんでした',memory_consent_missing:'必要な記憶の確認がありませんでした',
+  memory_save_notice_invalid:'記憶の保存結果を伝える表現が検証に通りませんでした',generation_error:'生成APIの呼び出しに失敗しました'};
+type ReplyTrace={path:'text'|'voice'|'safety';model:string|null;historyMessageCount:number;memoryCount:number;emotionPrompt:string|null;
+  attempts:Array<{attempt:number;result:'accepted'|'rejected'|'error';reason:string|null}>;deliveryStatus:'completed'|'interrupted'|'rejected';validationReason:string|null;generationSource:'openai'|'fallback'|'safety'};
+export function generationTrace(point:TrendPoint):ReplyTrace|null {
+  const reply=point.reply;if(!reply || typeof reply!=='object')return null;
+  const raw=(reply as Record<string,unknown>).trace;if(!raw || typeof raw!=='object')return null;
+  const trace=raw as Record<string,unknown>;
+  if(trace.version!=='reply-generation-v1' || trace.replyToMessageId!==point.id ||
+    typeof trace.path!=='string' || !['text','voice','safety'].includes(trace.path) ||
+    typeof trace.generationSource!=='string' || !['openai','fallback','safety'].includes(trace.generationSource) ||
+    typeof trace.deliveryStatus!=='string' || !['completed','interrupted','rejected'].includes(trace.deliveryStatus)) return null;
+  if(trace.model!==null && (typeof trace.model!=='string' || trace.model.length>120)) return null;
+  if(![trace.historyMessageCount,trace.memoryCount].every(value=>typeof value==='number' && Number.isInteger(value) && value>=0 && value<=1000))return null;
+  if(trace.emotionPrompt!==null && (typeof trace.emotionPrompt!=='string' || trace.emotionPrompt.length>16000))return null;
+  if(trace.validationReason!==null && typeof trace.validationReason!=='string')return null;
+  if(!Array.isArray(trace.attempts) || trace.attempts.length>10 || !trace.attempts.every(item=>item && typeof item==='object' &&
+    Number.isInteger(item.attempt) && item.attempt>0 && ['accepted','rejected','error'].includes(item.result) && (item.reason===null || typeof item.reason==='string')))return null;
+  return trace as unknown as ReplyTrace;
 }
 type Analysis = {version?:string;source?:string;axes?:Record<string,{status?:string;reason?:string;previousMessageId?:string|null;explanation?:unknown}>};
 const analysis = (point:TrendPoint|undefined) => point?.emotionState?._analysis as Analysis | undefined;
@@ -174,20 +207,56 @@ function renderAxisExplanation(container:HTMLElement, points:TrendPoint[], index
   if(held) container.append(html('p',`前回値の元になった推定 · ${formatDate(explanation.origin.createdAt)}。今回の発話の推定理由ではありません。`,'muted small'));
   container.append(html('blockquote',explanation.excerpt,'emotion-evidence-quote'),html('p',explanation.summary,'emotion-evidence-summary'));
 }
-function renderReplyContext(container:HTMLElement, point:TrendPoint) {
-  container.replaceChildren(html('h3','返答に渡した感情'));
+function renderEmotionContext(container:HTMLElement, point:TrendPoint, points:TrendPoint[]) {
+  container.append(html('h4','返答に渡した感情'));
   const context=replyContext(point);
-  if(!context) {container.append(html('p','この返答の感情参照記録はありません。旧形式の履歴や未完了の返答から、使用した値を推測しません。','muted small'));return;}
+  if(!context) {container.append(html('p',generationTrace(point)?.path==='safety' ? '安全対応のため、感情ベクトルを参照せず専用の返答を用意しました。' : 'この返答の感情参照記録はありません。旧形式の履歴や未完了の返答から、使用した値を推測しません。','muted small'));return;}
   if(context.generationSource==='fallback') {
-    container.append(html('p','返答生成に失敗したため、感情を反映した返答は提供されていません。','muted small'));return;
+    container.append(html('p','返答生成に失敗したため、代替の返答を表示しています。以下は生成のために準備した参照情報です。','muted small'));
   }
   if(context.source==='none') {container.append(html('p','利用できる推定がなく、感情ベクトルは渡していません。','muted small'));return;}
   const values=dimensions.filter(({key})=>context.scores?.[key]!==null);
   if(!values.length) {container.append(html('p','今回の発話は全軸が未推定のため、感情ベクトルは渡していません。','muted small'));return;}
   container.append(html('p',`${context.source==='current'?'今回の発話の推定':'過去の発話の推定（30分以内）'} · ${formatDate(context.observedAt)}`,'muted small'));
+  const origin=points.find(entry=>entry.id===context.sourceMessageId && entry.conversationId===point.conversationId);
+  const sourceContent=context.sourceContent ?? origin?.content;
+  container.append(html('h4','感情の参照元の発話'),html('blockquote',sourceContent || '取得した記録には参照元の発話がありません。','reply-source-content'));
   container.append(html('p',values.map(({key,label})=>`${label} ${displayScore(context.scores![key])}`).join(' ／ '),'small'));
-  container.append(html('p',context.strategies.length ? `応答の参考方針：${context.strategies.map(key=>replyStrategyLabels[key]).join(' ／ ')}` : '追加の応答方針はありません。推定値を参考情報として渡しています。','small'));
-  container.append(html('p','返答生成に渡した参考情報です。AIの判断理由や、方針どおりに応答したことを示すものではありません。グラフ表示用の前回値補完とは別の記録です。','muted small'));
+  const table=html('table',undefined,'reply-emotion-table'), head=html('tr');
+  head.append(html('th','軸'),html('th','生成に渡した値'),html('th','参照時に保存した根拠'));table.append(head);
+  for(const {key,label} of dimensions) {
+    const row=html('tr'), evidence=context.explanations?.[key];
+    row.append(html('td',label),html('td',context.scores![key]===null?'未推定（null）':displayScore(context.scores![key])),
+      html('td',evidence ? `「${evidence.excerpt}」 ${evidence.summary}` : context.scores![key]===null?'根拠なし':'当時の根拠の記録なし'));table.append(row);
+  }
+  const scroll=html('div',undefined,'reply-emotion-scroll');scroll.append(table);container.append(scroll);
+  container.append(html('h4','応答の参考方針'));
+  if(context.strategies.length) {
+    const list=html('ul');for(const instruction of context.guidance ?? context.strategies.map(key=>replyStrategyLabels[key]))list.append(html('li',instruction));container.append(list);
+  } else container.append(html('p','追加の応答方針はありません。推定値を参考情報として渡しています。','small'));
+}
+function renderReplyContext(container:HTMLElement, point:TrendPoint, points:TrendPoint[]) {
+  container.replaceChildren(html('h3','返答と生成の記録'));
+  const reply=point.reply && typeof point.reply==='object'?point.reply as Record<string,unknown>:null;
+  container.append(html('h4','実際の返答'));
+  if(reply && typeof reply.content==='string') {
+    container.append(html('blockquote',reply.content,'recorded-reply'));
+    container.append(html('p',formatDate(typeof reply.createdAt==='string'?reply.createdAt:null),'muted small'));
+  } else container.append(html('p','対応づけた返答の記録を取得できませんでした。','muted small'));
+  renderEmotionContext(container,point,points);
+  container.append(html('h4','生成・検証の結果'));
+  const trace=generationTrace(point);
+  if(!trace) {container.append(html('p','当時の詳しい生成記録はありません。保存済みの値から生成手順を推測しません。','muted small'));return;}
+  container.append(html('p',trace.path==='safety'?'安全対応の専用返答':`${trace.path==='text'?'テキスト生成':'音声側で生成'} · 設定モデル：${trace.model ?? '記録なし'}`,'small'));
+  if(trace.path!=='safety')container.append(html('p',`参照した直近履歴：${trace.historyMessageCount}件 ／ 選択した記憶（参照候補）：${trace.memoryCount}件`,'small'));
+  const attempts=html('ol',undefined,'reply-generation-attempts');
+  for(const attempt of trace.attempts)attempts.append(html('li',`返答候補 ${attempt.attempt}回目：${attempt.result==='accepted'?'検証に合格':attempt.result==='error'?'生成エラー':'検証で不採用'}${attempt.reason ? ` — ${validationLabels[attempt.reason] ?? '検証上の理由あり'}` : ''}`));
+  if(trace.attempts.length)container.append(attempts);
+  else if(trace.path==='voice')container.append(html('p','音声側の生成回数はサーバーでは記録していません。','muted small'));
+  container.append(html('p',trace.deliveryStatus==='interrupted'?'音声の返答は途中で中断されました。':trace.deliveryStatus==='rejected'?`音声の返答は検証で不採用：${validationLabels[trace.validationReason ?? ''] ?? '検証上の理由あり'}`:trace.generationSource==='fallback'?'AIの返答を提供できず、代替文を返しました。':'返答の保存が完了しました。','small'));
+  const prompt=html('details',undefined,'reply-emotion-prompt');prompt.append(html('summary','感情について生成に渡す指示（記録）'));
+  prompt.append(html('pre',trace.emotionPrompt ?? '感情の追加指示は渡していません。'));container.append(prompt);
+  container.append(html('p','生成に渡した情報と処理結果の記録です。AIの内部の思考過程や、参考方針をすべて実行したことを示すものではありません。','muted small'));
 }
 export function renderStateTrend(container:HTMLElement, input:TrendPoint[]|undefined, truncated:boolean) {
   container.replaceChildren();
@@ -243,7 +312,7 @@ export function renderStateTrend(container:HTMLElement, input:TrendPoint[]|undef
     slider.setAttribute('aria-valuetext',`${index+1}番目の発話、${formatDate(selected.createdAt)}`);
     selectedDate.textContent = formatDate(selected.createdAt);charts.replaceChildren();
     selectedContent.textContent=selected.content || 'この発言の本文は取得できませんでした。';
-    renderReplyContext(replyContextPanel,selected);
+    renderReplyContext(replyContextPanel,selected,points);
     explanationsBody.replaceChildren();
     for(const {key,label} of dimensions) {
       const row=html('div',undefined,'emotion-explanation-row');
