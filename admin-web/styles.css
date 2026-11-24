@@ -305,10 +305,3 @@ button.secondary:hover { background: #f2f6f3; }
 .reply-emotion-table th, .reply-emotion-table td { text-align: left; vertical-align: top; padding: 8px; border-bottom: 1px solid var(--border); }
 .reply-emotion-prompt pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; font-size: 12px; padding: 10px; background: white; }
 .reply-generation-attempts { padding-left: 22px; font-size: 13px; }
-.reply-comparison { margin-top: 18px; padding-top: 12px; border-top: 1px solid var(--border); }
-.reply-comparison summary { cursor: pointer; font-weight: 600; }
-.reply-comparison-columns { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 16px; margin: 12px 0; }
-.reply-comparison label { display: block; margin: 12px 0; font-size: 13px; }
-.reply-comparison textarea { display: block; width: 100%; box-sizing: border-box; margin-top: 6px; padding: 10px; resize: vertical; font: inherit; }
-.reply-comparison-json { font-family: monospace !important; font-size: 12px !important; }
-@media (max-width: 680px) { .reply-comparison-columns { grid-template-columns: 1fr; } }

@@ -238,67 +238,7 @@ function renderEmotionContext(container:HTMLElement, point:TrendPoint, points:Tr
     const list=html('ul');for(const instruction of context.guidance ?? context.strategies.map(key=>replyStrategyLabels[key]))list.append(html('li',instruction));container.append(list);
   } else container.append(html('p','追加の応答方針はありません。推定値を参考情報として渡しています。','small'));
 }
-export const replyReviewCriteria = [
-  {key:'answers_request',label:'本人の希望・依頼に答えている'},
-  {key:'avoids_assumptions',label:'気持ちや事情を断定していない'},
-  {key:'avoids_extra_suggestions',label:'余計な提案や質問を詰め込んでいない'},
-  {key:'acceptable_wait',label:'返答までの待ち時間が許容できる'},
-] as const;
-type ReplyReviewRating = 'unrated'|'yes'|'no';
-type ReplyReviewDraft = {comparison:string;conditions:string;notes:string;ratings:Record<string,ReplyReviewRating>};
-export function buildReplyComparison(point:TrendPoint, draft:ReplyReviewDraft) {
-  const reply=point.reply && typeof point.reply==='object' ? point.reply as Record<string,unknown> : null;
-  if(typeof reply?.content!=='string' || !reply.content.trim() || !draft.comparison.trim() || draft.comparison.length>6000 ||
-    draft.conditions.length>1000 || draft.notes.length>2000) return null;
-  const ratings=Object.fromEntries(replyReviewCriteria.map(({key})=>[key,Object.fromEntries(['recorded','comparison'].map(side=>{
-    const value=draft.ratings[`${side}:${key}`];return [side,value==='yes'||value==='no'?value:'unrated'];
-  }))]));
-  return {version:'emotion-reply-review-v1',conversationId:point.conversationId,userMessageId:point.id,
-    userContent:point.content??null,recorded:{content:reply.content,trace:generationTrace(point),emotionContext:replyContext(point)},
-    comparison:{content:draft.comparison,provenance:'manual_unverified',conditions:draft.conditions},ratings,notes:draft.notes};
-}
-function renderReplyComparison(container:HTMLElement, point:TrendPoint, drafts:Map<string,ReplyReviewDraft>) {
-  const reply=point.reply && typeof point.reply==='object' ? point.reply as Record<string,unknown> : null;
-  if(typeof reply?.content!=='string' || !reply.content.trim())return;
-  const key=JSON.stringify([point.conversationId,point.id]);
-  const draft=drafts.get(key)??{comparison:'',conditions:'',notes:'',ratings:{}};
-  drafts.set(key,draft);
-  const panel=html('details',undefined,'reply-comparison');panel.append(html('summary','返答を比較・評価する'));
-  panel.append(html('p','同じ発話への比較用の返答を入力してください。感情参照なしで別途生成した返答を使う場合は、モデル・履歴・記憶・基本指示を揃え、感情の追加指示だけを外してください。入力された生成条件はこの画面では検証しません。','small'));
-  panel.append(html('p','入力内容はこの閲覧中だけ保持します。画面の再読み込み・データの再取得・ログアウトで消えます。評価JSONには会話本文が含まれます。','muted small'));
-  const columns=html('div',undefined,'reply-comparison-columns'), recorded=html('div'), candidate=html('div');
-  recorded.append(html('h4','実際の返答（記録）'),html('blockquote',reply.content,'recorded-reply'));
-  const baselineLabel=html('label','比較用の返答（手動入力・生成条件未検証）');
-  const baseline=html('textarea');baseline.maxLength=6000;baseline.rows=5;baseline.value=draft.comparison;baseline.className='reply-comparison-input';
-  baselineLabel.append(baseline);candidate.append(baselineLabel);columns.append(recorded,candidate);panel.append(columns);
-  const conditionsLabel=html('label','比較用の生成条件（モデル・感情参照の有無など）'),conditions=html('textarea');
-  conditions.maxLength=1000;conditions.rows=2;conditions.value=draft.conditions;conditionsLabel.append(conditions);panel.append(conditionsLabel);
-  const table=html('table',undefined,'reply-emotion-table'),header=html('tr');header.append(html('th','評価項目'),html('th','実際の返答'),html('th','比較用の返答'));table.append(header);
-  for(const criterion of replyReviewCriteria){
-    const row=html('tr');row.append(html('td',criterion.label));
-    for(const side of ['recorded','comparison']){
-      const cell=html('td'),select=html('select');select.setAttribute('aria-label',`${side==='recorded'?'実際の返答':'比較用の返答'}：${criterion.label}`);
-      for(const [value,label] of [['unrated','未評価・不明'],['yes','はい'],['no','いいえ']]){const option=html('option',label);option.value=value;select.append(option);}
-      select.value=draft.ratings[`${side}:${criterion.key}`]??'unrated';
-      select.addEventListener('change',()=>{draft.ratings[`${side}:${criterion.key}`]=select.value as ReplyReviewRating;output.value='';});cell.append(select);row.append(cell);
-    }table.append(row);
-  }
-  const scroll=html('div',undefined,'reply-emotion-scroll');scroll.append(table);panel.append(scroll);
-  panel.append(html('p','未評価は不合格と区別します。待ち時間は実測した場合だけ評価し、感情推定の時間を返答全体の時間として扱わないでください。','muted small'));
-  const notesLabel=html('label','評価メモ'),notes=html('textarea');notes.maxLength=2000;notes.rows=2;notes.value=draft.notes;notesLabel.append(notes);panel.append(notesLabel);
-  const output=html('textarea');output.readOnly=true;output.rows=8;output.setAttribute('aria-label','評価JSON');output.className='reply-comparison-json';
-  const exportButton=html('button','評価JSONを作成');exportButton.type='button';const status=html('p',undefined,'small');status.setAttribute('aria-live','polite');
-  exportButton.addEventListener('click',()=>{
-    const result=buildReplyComparison(point,draft);
-    output.value=result?JSON.stringify(result,null,2):'';
-    status.textContent=result?'評価JSONを作成しました。コピーして保存できます。':'比較用の返答を入力してください。';
-  });
-  baseline.addEventListener('input',()=>{draft.comparison=baseline.value;output.value='';});
-  conditions.addEventListener('input',()=>{draft.conditions=conditions.value;output.value='';});
-  notes.addEventListener('input',()=>{draft.notes=notes.value;output.value='';});
-  panel.append(exportButton,status,output);container.append(panel);
-}
-function renderReplyContext(container:HTMLElement, point:TrendPoint, points:TrendPoint[], drafts:Map<string,ReplyReviewDraft>) {
+function renderReplyContext(container:HTMLElement, point:TrendPoint, points:TrendPoint[]) {
   container.replaceChildren(html('h3','返答と生成の記録'));
   const reply=point.reply && typeof point.reply==='object'?point.reply as Record<string,unknown>:null;
   container.append(html('h4','実際の返答'));
@@ -307,7 +247,6 @@ function renderReplyContext(container:HTMLElement, point:TrendPoint, points:Tren
     container.append(html('p',formatDate(typeof reply.createdAt==='string'?reply.createdAt:null),'muted small'));
   } else container.append(html('p','対応づけた返答の記録を取得できませんでした。','muted small'));
   renderEmotionContext(container,point,points);
-  renderReplyComparison(container,point,drafts);
   container.append(html('h4','生成・検証の結果'));
   const trace=generationTrace(point);
   if(!trace) {container.append(html('p','当時の詳しい生成記録はありません。保存済みの値から生成手順を推測しません。','muted small'));return;}
@@ -324,7 +263,6 @@ function renderReplyContext(container:HTMLElement, point:TrendPoint, points:Tren
 }
 export function renderStateTrend(container:HTMLElement, input:TrendPoint[]|undefined, truncated:boolean) {
   container.replaceChildren();
-  const replyReviewDrafts=new Map<string,ReplyReviewDraft>();
   const title = html('div',undefined,'section-heading');
   title.append(html('h2','状態の推移'));
   container.append(title);
@@ -377,7 +315,7 @@ export function renderStateTrend(container:HTMLElement, input:TrendPoint[]|undef
     slider.setAttribute('aria-valuetext',`${index+1}番目の発話、${formatDate(selected.createdAt)}`);
     selectedDate.textContent = formatDate(selected.createdAt);charts.replaceChildren();
     selectedContent.textContent=selected.content || 'この発言の本文は取得できませんでした。';
-    renderReplyContext(replyContextPanel,selected,points,replyReviewDrafts);
+    renderReplyContext(replyContextPanel,selected,points);
     explanationsBody.replaceChildren();
     for(const {key,label} of dimensions) {
       const row=html('div',undefined,'emotion-explanation-row');

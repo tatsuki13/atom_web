@@ -60,27 +60,6 @@ const sample = uid => ({uid,loginId:uid,date:'2026-10-13',conversationId:'c1',co
 const healthSnapshot = (id,data) => ({docs:id ? [{id,data:()=>data}] : []});
 const descendants = node => [node,...node.children.flatMap(descendants)];
 
-test('comparison drafts stay with their utterance and clear on reload; export never calls the API',async()=>{
- const {el,requests,submit}=await setup();el('target-login-id').value='target';submit();
- const history=['first','second'].map((id,i)=>({id,conversationId:'c1',createdAt:`2026-11-24T01:00:0${i}Z`,content:`本人発話${i}`,emotionState:null,
-  reply:{content:`実際の返答${i}`}}));
- requests[0].resolve({data:{...sample('target'),emotionHistory:history}});await tick();
- const nodes=()=>descendants(el('state-trend'));
- const baseline=()=>nodes().find(node=>node.className==='reply-comparison-input');
- baseline().value='<script>比較の返答</script>';baseline().listeners.input();
- const rating=nodes().find(node=>node.attributes['aria-label']==='実際の返答：本人の希望・依頼に答えている');
- rating.value='yes';rating.listeners.change();
- nodes().find(node=>node.textContent==='評価JSONを作成').listeners.click();
- const result=JSON.parse(nodes().find(node=>node.className==='reply-comparison-json').value);
- assert.equal(result.userMessageId,'second');assert.equal(result.comparison.provenance,'manual_unverified');
- assert.equal(result.ratings.answers_request.recorded,'yes');assert.equal(requests.length,1);
- assert.equal(nodes().some(node=>node.tagName==='script'),false);
- const slider=nodes().find(node=>node.id==='trend-position');slider.value='0';slider.listeners.input();
- assert.equal(baseline().value,'');slider.value='1';slider.listeners.input();
- assert.equal(baseline().value,'<script>比較の返答</script>');
- submit();requests[1].resolve({data:{...sample('target'),emotionHistory:history}});await tick();assert.equal(baseline().value,'');
-});
-
 test('reply inspection connects literal reply, frozen emotions, exact guidance, prompt and regeneration results',async()=>{
   const {el,requests,submit,tokenListener}=await setup();el('target-login-id').value='target';submit();
   const keys=['positive_affect','interest','anxiety','loneliness','valence','arousal','energy','motivation'];
