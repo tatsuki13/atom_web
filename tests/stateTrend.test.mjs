@@ -1,7 +1,27 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {chronologicalPoints,trendGeometry,trendWindow,score,axisLabel,estimateOrigin,withHeldScores,replyContext,estimateExplanation,generationTrace} from '../admin-web/src/state-trend.ts';
+import {chronologicalPoints,trendGeometry,trendWindow,score,axisLabel,estimateOrigin,withHeldScores,replyContext,estimateExplanation,generationTrace,buildReplyComparison} from '../admin-web/src/state-trend.ts';
 const point = (id,value,conversationId='c') => ({id,conversationId,createdAt:`2026-10-13T00:0${id}:00Z`,emotionState:{interest:value}});
+
+test('comparison exports observed records and explicitly unverified manual baseline without inventing ratings',()=>{
+ const entry={...point('a',.5),content:'庭の花が咲いた',reply:{content:'花が咲いたんだね。'},emotionReplyContext:replyAudit('a')};
+ const draft={comparison:'どんな花ですか？',conditions:'感情指示なし・手動生成',notes:'質問より共有が自然だった',ratings:{'recorded:answers_request':'yes','comparison:answers_request':'no','recorded:acceptable_wait':'garbage'}};
+ const result=buildReplyComparison(entry,draft);
+ assert.equal(result.userMessageId,'a');assert.equal(result.recorded.emotionContext.scores.interest,.75);
+ assert.equal(result.comparison.provenance,'manual_unverified');
+ assert.deepEqual(result.ratings.answers_request,{recorded:'yes',comparison:'no'});
+ assert.deepEqual(result.ratings.acceptable_wait,{recorded:'unrated',comparison:'unrated'});
+ assert.equal(result.recorded.trace,null);
+ assert.equal(buildReplyComparison(entry,{...draft,comparison:' '}),null);
+ assert.equal(buildReplyComparison(entry,{...draft,comparison:'長'.repeat(6001)}),null);
+ assert.equal(buildReplyComparison({...entry,reply:null},draft),null);
+});
+
+test('new strategy selection metadata remains optional and never reinterprets historical snapshots',()=>{
+ const entry={...point('a',.5),emotionReplyContext:{...replyAudit('a'),selectionPolicy:'prioritized-v2',selectionReason:'関心と負担を両立する'}};
+ assert.equal(replyContext(entry).selectionReason,'関心と負担を両立する');
+ assert.equal(replyContext({...entry,emotionReplyContext:{...replyAudit('a'),selectionReason:'後付け'}}).selectionReason,undefined);
+});
 
 test('generation trace validates linkage and recorded outcomes without coercing malformed data',()=>{
   const trace={version:'reply-generation-v1',replyToMessageId:'a',path:'text',generationSource:'openai',model:'test-model',historyMessageCount:2,memoryCount:0,
