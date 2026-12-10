@@ -8,6 +8,8 @@
 
 Node.js 22以上とFirebase CLIが必要です。コマンドはこのリポジトリのルートで実行します。
 
+配信ヘッダーの対象は`firebase.json`の正規表現で指定しています。WindowsのHostingエミュレーターでも、キャッシュ抑止（`no-store`）と設定済みのセキュリティヘッダーを適用するためです。`firebase.json`を変更したときは、起動中の`npm start`を終了して再起動してください。
+
 ```sh
 npm ci
 npm start
@@ -67,7 +69,7 @@ firebase deploy --only functions:conversation:conversationChat,functions:convers
 
 ### 時刻別グラフの保存形式
 
-日次集計は `health_daily`、時刻別の詳細は `users/{uid}/health_timeline/{YYYY-MM-DD}` とその `chunks` から、Firebase Web SDKの `getDocFromServer` で取得します。日別一覧の選択日だけ詳細を読み、取得済みの同じ日の項目切り替えは追加通信しません。「身体データを更新」でキャッシュを破棄して再取得します。日別集計に詳細が埋め込まれている必要はありません。
+日次集計は `health_daily`、時刻別の詳細は `users/{uid}/health_timeline/{YYYY-MM-DD}` とその `chunks` から、Firebase Web SDKの `getDocFromServer` で取得します。日別一覧の選択日だけ詳細を読み、取得済みの同じ日の項目切り替えは追加通信しません。日次集計・同期時刻・詳細の公開版が変わった場合は、その日の古いキャッシュを使わず再取得します。旧形式の埋め込み詳細が再取得で更新された場合も表示を更新します。「身体データを更新」ではキャッシュを破棄して再取得します。日別集計に詳細が埋め込まれている必要はありません。
 
 Androidの `schemaVersion: 2` はメタデータの `chunkPrefix` にゼロ埋め連番を付けた文書IDを使用します。`schemaVersion: 1` の固定連番形式と旧 `health_daily.timeline.version: 1` にも対応します。新しい保存先を優先し、未保存の場合だけ旧埋め込み形式へ戻ります。分割文書の `index`・`revision`・合計件数と、読み取り後のメタデータを検証し、同期中に版が変わった場合は最大3回読み直します。未公開の分割文書をグラフに混ぜません。同時取得は4文書までで、総分割数を400件に制限しません。
 
@@ -226,6 +228,8 @@ npm start
 [http://localhost:5002](http://localhost:5002)を開くか再読み込みし、ログイン・データ取得と変更箇所の動作を確認します。`npm ci`は初回や依存関係の変更時に必要です。READMEだけの変更では、テストとサーバーの再起動は不要です。
 
 この手順がローカルのWeb画面への反映です。Firebase HostingへのデプロイやプレビューURLの発行は行いません。Functions・Firestoreルール・認証アカウントの管理は引き続き `challenge_atom` 側で行います。
+
+通常のビルド・テストは`npm test`、ローカル配信の検証は`npm run test:hosting`で実行できます。後者はHostingエミュレーターを一時起動し、HTML・JavaScript・CSSの配信内容、キャッシュ抑止・セキュリティヘッダー、Firebaseの公開接続設定を確認して終了します。実行前に通常の`npm start`を停止してください。ログインや本番のユーザーデータへのアクセスは行いません。
 
 普段の流れは「ブランチ作成 → 編集 → `npm test` → `npm start`でローカル確認 → コミット・push → PR作成 → 管理者がレビュー → 管理者が`main`へマージ → 管理者が最新の`main`を取得して`npm start`」です。
 

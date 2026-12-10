@@ -1081,6 +1081,60 @@ test('timeline reads wait for the body tab and reuse cached days until explicit 
   assert.equal(reads.length,12,'explicit refresh reloads the selected timeline');
 });
 
+test('a fresh daily snapshot invalidates an older timeline even without explicit refresh',async()=>{
+  const {el,requests,healthRequests,submit,context}=await setup();
+  el('body-tab').listeners.click();
+  let revision='old',steps=100;
+  const reads=[];
+  const snapshot=data=>({exists:()=>true,data:()=>data});
+  context.getDocFromServer=async ref=>{
+    reads.push(ref.path);
+    const day=ref.path.split('/')[3],at=time=>({toMillis:()=>Date.parse(`${day}T${time}+09:00`)});
+    if(ref.path.split('/').length===4)return snapshot({schemaVersion:2,revision,chunkPrefix:`${revision}_`,chunkCount:1,recordCount:1,endAt:at('23:59:00')});
+    return snapshot({index:0,revision,records:[{type:'steps',value:steps,startAt:at('09:00:00'),endAt:at('09:15:00')}]});
+  };
+  const settle=async()=>{for(let i=0;i<8;i++)await tick();};
+  el('target-login-id').value='target';submit();requests[0].resolve({data:sample('target')});await tick();
+  const day=el('physical-date').value;
+  const daily=()=>healthSnapshot(day,{steps,timeline:{version:2,revision,chunkPrefix:`${revision}_`},
+    updatedAt:{toDate:()=>new Date(`${day}T12:00:00+09:00`)}});
+  healthRequests[0].resolve(daily());await settle();
+  assert.equal(reads.length,3);
+  assert.ok(descendants(el('physical-timeline')).some(node=>/09:00.*100歩/.test(node.attributes['aria-label']??'')));
+  // The totals may stay unchanged while the published detail revision changes.
+  revision='new';
+  el('physical-week').listeners.click();healthRequests[1].resolve(daily());await settle();
+  assert.equal(reads.length,6,'new detail revision must be revalidated instead of reusing old chunks');
+  // Also invalidate older records when the sync time changes without a pointer.
+  revision='latest';steps=200;
+  el('physical-week').listeners.click();healthRequests[2].resolve(healthSnapshot(day,{steps,
+    updatedAt:{toDate:()=>new Date(`${day}T13:00:00+09:00`)}}));await settle();
+  assert.equal(reads.length,9);
+  assert.equal(el('physical').children[0].children[1].textContent,'200歩');
+  assert.ok(descendants(el('physical-timeline')).some(node=>/09:00.*200歩/.test(node.attributes['aria-label']??'')));
+  assert.ok(!descendants(el('physical-timeline')).some(node=>/09:00.*100歩/.test(node.attributes['aria-label']??'')));
+});
+
+test('updated legacy embedded detail replaces cached data even when daily totals are unchanged',async()=>{
+  const {el,requests,healthRequests,submit,context}=await setup();
+  el('body-tab').listeners.click();
+  let reads=0;
+  context.getDocFromServer=async()=>{reads++;return {exists:()=>false};};
+  el('target-login-id').value='target';submit();requests[0].resolve({data:sample('target')});await tick();
+  const day=el('physical-date').value;
+  const daily=value=>healthSnapshot(day,{steps:300,timeline:{version:1,steps:[{
+    startAt:`${day}T09:00:00+09:00`,endAt:`${day}T10:00:00+09:00`,value,
+  }]}});
+  healthRequests[0].resolve(daily(100));await tick();
+  assert.equal(reads,1);
+  el('physical-week').listeners.click();healthRequests[1].resolve(daily(200));await tick();
+  assert.equal(reads,2);
+  assert.ok(descendants(el('physical-timeline')).some(node=>/09:00.*200歩/.test(node.attributes['aria-label']??'')));
+  el('physical-timeline-field').value='heartRate';el('physical-timeline-field').listeners.change();
+  el('physical-timeline-field').value='steps';el('physical-timeline-field').listeners.change();
+  assert.equal(reads,2,'metric changes still reuse the same embedded source');
+});
+
 test('timeline permission error retains daily totals and does not advise reinstalling the Android app',async()=>{
   const {el,requests,healthRequests,submit,context}=await setup();
   el('body-tab').listeners.click();

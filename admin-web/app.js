@@ -22,6 +22,14 @@ let physicalEnd = physicalToday(), physicalSelected = physicalEnd, physicalPerio
 let physicalRecords = [], physicalRequest = 0, physicalTimelineRequest = 0;
 let physicalTimelineLoading = null;
 const physicalTimelines = new Map();
+function sameTimelineDailySource(a,b) {
+  const fields=['recordedAt','steps','sleepMinutes','heartRate','restingHeartRate'];
+  const pointerFields=['version','schemaVersion','revision','chunkPrefix'];
+  return fields.every(key=>Object.is(a?.[key]??null,b?.[key]??null)) &&
+    pointerFields.every(key=>Object.is(a?.timeline?.[key]??null,b?.timeline?.[key]??null)) &&
+    // Embedded legacy detail has no revision; a newly fetched object must be reread.
+    (!(a?.timeline?.version===1 || b?.timeline?.version===1) || a?.timeline===b?.timeline);
+}
 function syncPhysicalControls() {
   $('physical-date').value = physicalEnd;
   $('physical-date').max = physicalToday();
@@ -53,7 +61,10 @@ function drawSelectedPhysical() {
     container.setAttribute('aria-busy','false');
     return;
   }
-  const cached=physicalTimelines.get(day);
+  let cached=physicalTimelines.get(day);
+  if(physicalTimelines.has(day) && !sameTimelineDailySource(cached.dailyRecord,selected)) {
+    physicalTimelines.delete(day);cached=undefined;
+  }
   const render=timeline=>{
     container.setAttribute('aria-busy','false');
     renderPhysicalTimeline(container,{...selected,timeline},day,$('physical-timeline-field').value || 'steps');
@@ -80,7 +91,7 @@ function drawSelectedPhysical() {
     physicalTimelineRequest===request && physicalSelected===day && $('target-uid').textContent===uid;
   void loadPhysicalTimeline((...parts)=>getDocFromServer(doc(db,...parts)),uid,day,isCurrent).then(timeline=>{
     if(!isCurrent()) return;
-    physicalTimelines.set(day,{timeline:timeline ?? selected?.timeline});
+    physicalTimelines.set(day,{timeline:timeline ?? selected?.timeline,dailyRecord:selected});
     drawSelectedPhysical();
   }).catch(error=>{
     if(!isCurrent()) return;
@@ -91,7 +102,7 @@ function drawSelectedPhysical() {
         : code==='timeline-unsupported' ? 'この時刻別データの保存形式には対応していません。Webページを更新してください。'
           : code==='timeline-inconsistent' ? '時刻別データが同期中または一部未取得です。「身体データを更新」で再取得してください。'
             : '時刻別データを取得できませんでした。通信状態を確認し「身体データを更新」で再試行してください。';
-    physicalTimelines.set(day,{error:message});
+    physicalTimelines.set(day,{error:message,dailyRecord:selected});
     drawSelectedPhysical();
   }).finally(()=>{
     if (physicalTimelineLoading===loading) physicalTimelineLoading=null;
