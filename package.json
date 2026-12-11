@@ -11,6 +11,7 @@
     "start": "firebase emulators:start --only hosting --project challenge-atom-1c763",
     "pretest": "npm run build",
     "test": "node --import tsx --test tests/*.test.mjs",
+    "test:hosting": "npm run build && firebase emulators:exec --only hosting --project challenge-atom-1c763 \"node tests/hosting.smoke.mjs\"",
     "deploy": "firebase deploy --only hosting --project challenge-atom-1c763"
   },
   "devDependencies": {

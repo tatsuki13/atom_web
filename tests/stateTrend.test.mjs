@@ -1,7 +1,84 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {chronologicalPoints,trendGeometry,trendWindow,score,axisLabel,estimateOrigin,withHeldScores} from '../admin-web/src/state-trend.ts';
+import {chronologicalPoints,trendGeometry,trendWindow,score,axisLabel,estimateOrigin,withHeldScores,replyContext,estimateExplanation,generationTrace} from '../admin-web/src/state-trend.ts';
 const point = (id,value,conversationId='c') => ({id,conversationId,createdAt:`2026-10-13T00:0${id}:00Z`,emotionState:{interest:value}});
+
+test('new strategy selection metadata remains optional and never reinterprets historical snapshots',()=>{
+ const entry={...point('a',.5),emotionReplyContext:{...replyAudit('a'),selectionPolicy:'prioritized-v2',selectionReason:'関心と負担を両立する'}};
+ assert.equal(replyContext(entry).selectionReason,'関心と負担を両立する');
+ assert.equal(replyContext({...entry,emotionReplyContext:{...replyAudit('a'),selectionReason:'後付け'}}).selectionReason,undefined);
+});
+
+test('generation trace validates linkage and recorded outcomes without coercing malformed data',()=>{
+  const trace={version:'reply-generation-v1',replyToMessageId:'a',path:'text',generationSource:'openai',model:'test-model',historyMessageCount:2,memoryCount:0,
+    emotionPrompt:'保存された指示',attempts:[{attempt:1,result:'accepted',reason:null}],deliveryStatus:'completed',validationReason:null};
+  const entry={...point('a',.5),reply:{content:'返答',trace}};
+  assert.equal(generationTrace(entry).attempts.length,1);
+  for(const change of [{version:'future'},{replyToMessageId:'other'},{path:{toString:null}},{historyMessageCount:-1},
+    {emotionPrompt:123},{model:[]},{attempts:[{attempt:0,result:'accepted',reason:null}]},{attempts:null},{deliveryStatus:'unknown'}]) {
+    assert.equal(generationTrace({...entry,reply:{trace:{...trace,...change}}}),null);
+  }
+  assert.equal(generationTrace(point('a',.5)),null);
+});
+
+test('reply source explanations use the frozen source text and never borrow a later analysis',()=>{
+  const audit={...replyAudit('a'),sourceContent:'もっと聞きたい',guidance:['その話題を広げる'],explanations:{interest:{excerpt:'聞きたい',summary:'関心を表明しているため。'}}};
+  const entry={...point('a',-1),content:'今は聞きたくない',emotionReplyContext:audit};
+  assert.equal(replyContext(entry).explanations.interest.excerpt,'聞きたい');
+  assert.equal(replyContext(entry).scores.interest,.75);
+  const invalid={...audit,explanations:{interest:{excerpt:'存在しない発言',summary:'不正な根拠'}}};
+  assert.deepEqual(replyContext({...entry,emotionReplyContext:invalid}).explanations,{});
+});
+
+const explainedPoint = (id='origin') => ({...point(id,.5),content:'その話を詳しく聞きたい',emotionState:{interest:.5,
+  _analysis:{version:'context-v4',source:'openai',axes:{interest:{status:'estimated',reason:'estimated',previousMessageId:null,
+    explanation:{excerpt:'詳しく聞きたい',summary:'話題への強い関心を表明しているため。'}}}}}});
+
+test('emotion explanations follow the original estimate through held values without assigning a new reason',()=>{
+  const original=explainedPoint();
+  const pending={...point('next',null),createdAt:'2026-11-19T01:00:00Z',content:'うん',emotionState:{interest:null,
+    _analysis:{version:'context-v4',source:'openai',axes:{interest:{status:'unestimated',reason:'insufficient_evidence',previousMessageId:null}}}}};
+  original.createdAt='2026-11-19T00:59:00Z';
+  const points=withHeldScores([original,pending]);
+  assert.equal(estimateExplanation(points,1,'interest').origin.id,'origin');
+  assert.equal(estimateExplanation(points,1,'interest').excerpt,'詳しく聞きたい');
+  assert.equal(pending.emotionState._analysis.axes.interest.explanation,undefined);
+  assert.equal(estimateExplanation(points.slice(1),0,'interest'),null);
+});
+
+test('missing, mismatched or malformed explanations never turn into invented reasons',()=>{
+  for(const explanation of [null,{},'説明',{excerpt:'言っていない',summary:'説明'},
+    {excerpt:'詳しく聞きたい',summary:''},{excerpt:'詳しく聞きたい',summary:'長'.repeat(121)}]) {
+    const entry=explainedPoint();entry.emotionState._analysis.axes.interest.explanation=explanation;
+    assert.equal(estimateExplanation([entry],0,'interest'),null);
+  }
+  assert.equal(estimateExplanation([point('old',.5)],0,'interest'),null);
+});
+
+const replyAudit = (id,source='current') => ({version:'emotion-reply-v1',replyToMessageId:id,source,
+  sourceMessageId:source==='current'?id:'origin',observedAt:'2026-11-19T01:00:00Z',generationSource:'openai',
+  scores:Object.fromEntries(['positive_affect','interest','anxiety','loneliness','valence','arousal','energy','motivation'].map(key=>[key,key==='interest'?.75:null])),strategies:['explore_interest']});
+
+test('reply audit remains a frozen generation snapshot when chart values are held',()=>{
+  const raw=[evidencePoint('origin',0,.5),{...evidencePoint('gap',1,null),emotionReplyContext:replyAudit('gap','previous')}];
+  const points=withHeldScores(raw);
+  assert.equal(score(points[1],'energy'),.5);
+  assert.equal(replyContext(points[1]).scores.energy,null);
+  assert.equal(replyContext(points[1]).scores.interest,.75);
+  assert.equal(replyContext(points[1]).source,'previous');
+  assert.equal(raw[1].emotionState.energy,null);
+});
+
+test('reply audit rejects mismatched messages, unknown fields and malformed scores without guessing',()=>{
+  const entry={...point('a',.5),emotionReplyContext:replyAudit('a')};
+  assert.ok(replyContext(entry));
+  for(const change of [{version:'future'},{replyToMessageId:'other'},{sourceMessageId:'other'},{source:{toString:null}},
+    {strategies:['<img onerror=alert(1)>']},{generationSource:'unknown'},{observedAt:'bad'},
+    {scores:{interest:.5}},{scores:{...entry.emotionReplyContext.scores,interest:2}}]) {
+    assert.equal(replyContext({...entry,emotionReplyContext:{...entry.emotionReplyContext,...change}}),null);
+  }
+  assert.equal(replyContext(point('a',.5)),null);
+});
 test('history sorts chronologically without mutating input or reordering tied and unknown dates',()=>{
   const points=[point('2',.5),{...point('missing',.5),createdAt:null},point('0',.5),{...point('invalid',.5),createdAt:'invalid'},point('1',.5),{...point('tie',.5),createdAt:point('1',.5).createdAt}];
   const original=[...points];

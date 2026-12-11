@@ -60,6 +60,98 @@ const sample = uid => ({uid,loginId:uid,date:'2026-10-13',conversationId:'c1',co
 const healthSnapshot = (id,data) => ({docs:id ? [{id,data:()=>data}] : []});
 const descendants = node => [node,...node.children.flatMap(descendants)];
 
+test('reply inspection connects literal reply, frozen emotions, exact guidance, prompt and regeneration results',async()=>{
+  const {el,requests,submit,tokenListener}=await setup();el('target-login-id').value='target';submit();
+  const keys=['positive_affect','interest','anxiety','loneliness','valence','arousal','energy','motivation'];
+  const trace={version:'reply-generation-v1',replyToMessageId:'current',path:'text',model:'test-generation-model',generationSource:'openai',historyMessageCount:3,memoryCount:1,
+    emotionPrompt:'<script>保存された感情の指示</script>',attempts:[{attempt:1,result:'rejected',reason:'memory_save_notice_invalid'},{attempt:2,result:'accepted',reason:null}],deliveryStatus:'completed',validationReason:null};
+  requests[0].resolve({data:{...sample('target'),emotionHistory:[{id:'current',conversationId:'c1',createdAt:'2026-11-19T01:00:00Z',content:'今はもう安心した',emotionState:{anxiety:-1},
+    emotionReplyContext:{version:'emotion-reply-v1',replyToMessageId:'current',source:'previous',sourceMessageId:'earlier',observedAt:'2026-11-19T00:59:00Z',generationSource:'openai',
+      sourceContent:'明日がとても不安',scores:Object.fromEntries(keys.map(key=>[key,key==='anxiety'?.75:null])),strategies:['organize_concern'],guidance:['本人が望むときに心配を一つずつ整理する。'],explanations:{anxiety:{excerpt:'とても不安',summary:'強い不安の表明。'}}},
+    reply:{id:'response',content:'<img src=x onerror=alert(1)>覚えておくね。',createdAt:'2026-11-19T01:00:01Z',trace}}]}});await tick();
+  const panel=descendants(el('state-trend')).find(node=>node.className==='emotion-reply-context');
+  const nodes=descendants(panel),text=nodes.map(node=>node.textContent).join(' ');
+  assert.match(text,/実際の返答/);assert.ok(text.includes('明日がとても不安'));assert.match(text,/不安 \+0.75/);assert.doesNotMatch(text,/不安 −1.00/);
+  assert.ok(text.includes('本人が望むときに心配を一つずつ整理する。'));assert.ok(text.includes('強い不安の表明。'));
+  assert.match(text,/test-generation-model/);assert.match(text,/1回目：検証で不採用/);assert.match(text,/2回目：検証に合格/);
+  assert.ok(nodes.some(node=>node.tagName==='pre' && node.textContent===trace.emotionPrompt));
+  assert.equal(nodes.some(node=>node.tagName==='script' || node.tagName==='img'),false);
+  assert.equal(descendants(nodes.find(node=>node.className==='reply-emotion-table')).filter(node=>node.tagName==='tr').length,9);
+  await tokenListener(null);assert.equal(el('state-trend').children.length,0);
+});
+
+test('fallback and safety reply inspection preserves actual recorded outcome without claiming successful generation',async()=>{
+  const {el,requests,submit}=await setup();el('target-login-id').value='target';submit();
+  const trace={version:'reply-generation-v1',replyToMessageId:'fallback',path:'text',model:'test-model',generationSource:'fallback',historyMessageCount:0,memoryCount:0,
+    emotionPrompt:null,attempts:[{attempt:1,result:'error',reason:'generation_error'}],deliveryStatus:'completed',validationReason:null};
+  requests[0].resolve({data:{...sample('target'),emotionHistory:[
+    {id:'safety',conversationId:'c1',createdAt:'2026-11-19T01:00:00Z',emotionState:null,reply:{content:'安全対応の返答',trace:{...trace,replyToMessageId:'safety',path:'safety',generationSource:'safety',model:null,attempts:[]}}},
+    {id:'fallback',conversationId:'c1',createdAt:'2026-11-19T01:01:00Z',emotionState:null,reply:{content:'代替の返答',trace}},
+  ]}});await tick();
+  const panel=()=>descendants(el('state-trend')).find(node=>node.className==='emotion-reply-context');
+  const text=()=>descendants(panel()).map(node=>node.textContent).join(' ');
+  assert.match(text(),/生成APIの呼び出しに失敗/);assert.match(text(),/代替文を返しました/);
+  descendants(el('state-trend')).find(node=>node.textContent==='前へ').listeners.click();
+  assert.match(text(),/安全対応のため、感情ベクトルを参照せず/);assert.match(text(),/安全対応の専用返答/);
+  assert.doesNotMatch(text(),/生成APIの呼び出しに失敗/);
+});
+
+test('emotion evidence renders stored explanations and literal quotes in all-axis details and held-point popups',async()=>{
+  const {el,requests,submit}=await setup();
+  el('target-login-id').value='target';submit();
+  const excerpt='<img src=x onerror=alert(1)>';
+  const summary='花を見て楽しいと現在の喜びを述べているため。';
+  const original={id:'origin',conversationId:'c1',createdAt:'2026-11-19T01:00:00Z',content:excerpt+'楽しい',
+    emotionState:{positive_affect:.5,_analysis:{version:'context-v4',source:'openai',axes:{positive_affect:{status:'estimated',reason:'estimated',previousMessageId:null,explanation:{excerpt,summary}}}}}};
+  const pending={id:'held',conversationId:'c1',createdAt:'2026-11-19T01:01:00Z',content:'うん',
+    emotionState:{positive_affect:null,_analysis:{version:'context-v4',source:'openai',axes:{positive_affect:{status:'unestimated',reason:'insufficient_evidence',previousMessageId:null}}}}};
+  requests[0].resolve({data:{...sample('target'),emotionHistory:[original,pending]}});await tick();
+  const nodes=()=>descendants(el('state-trend'));
+  const panel=()=>nodes().find(node=>node.className==='emotion-explanations');
+  const text=()=>descendants(panel()).map(node=>node.textContent).join(' ');
+  assert.match(text(),/感情推定の根拠（8軸）/);assert.match(text(),/今回の発話の推定理由ではありません/);
+  assert.ok(text().includes(summary));
+  assert.equal(descendants(panel()).filter(node=>node.className==='emotion-explanation-row').length,8);
+  assert.equal(descendants(panel()).find(node=>node.className==='emotion-evidence-quote').textContent,excerpt);
+  assert.equal(nodes().some(node=>node.tagName==='img'),false);
+  nodes().find(node=>node.attributes.points!==undefined && node.attributes.role==='button').listeners.click();
+  const popup=el('state-trend').querySelector('.trend-popover');
+  assert.ok(descendants(popup).some(node=>node.textContent===summary));
+  const slider=nodes().find(node=>node.id==='trend-position');slider.value='0';slider.listeners.input();
+  assert.ok(text().includes(summary));assert.doesNotMatch(text(),/今回の発話の推定理由ではありません/);
+});
+
+test('old or ungrounded emotion reasons are marked unavailable without breaking the chart',async()=>{
+  const {el,requests,submit}=await setup();el('target-login-id').value='target';submit();
+  requests[0].resolve({data:{...sample('target'),emotionHistory:[{id:'old',conversationId:'c1',createdAt:'2026-11-19T01:00:00Z',content:'こんにちは',
+    emotionState:{positive_affect:.5,_analysis:{version:'context-v4',source:'openai',axes:{positive_affect:{status:'estimated',explanation:{excerpt:'存在しない発言',summary:'表示してはいけない理由'}}}}}}]}});await tick();
+  const nodes=descendants(el('state-trend'));
+  const panel=nodes.find(node=>node.className==='emotion-explanations');
+  const text=descendants(panel).map(node=>node.textContent).join(' ');
+  assert.match(text,/推定理由が保存されていません/);assert.ok(!text.includes('表示してはいけない理由'));
+  assert.ok(nodes.some(node=>node.attributes.cx!==undefined && node.attributes.role==='button'));
+});
+
+test('reply panel shows actual generation input independently of later analysis and clears on selection',async()=>{
+  const {el,requests,submit}=await setup();
+  el('target-login-id').value='target';submit();
+  const keys=['positive_affect','interest','anxiety','loneliness','valence','arousal','energy','motivation'];
+  const audit={version:'emotion-reply-v1',replyToMessageId:'new',source:'previous',sourceMessageId:'old',
+    observedAt:'2026-11-19T01:00:00Z',generationSource:'openai',
+    scores:Object.fromEntries(keys.map(key=>[key,key==='anxiety'?.75:null])),strategies:['organize_concern']};
+  requests[0].resolve({data:{...sample('target'),emotionHistory:[
+    {id:'old',conversationId:'c1',createdAt:'2026-11-19T01:00:00Z',emotionState:null},
+    {id:'new',conversationId:'c1',createdAt:'2026-11-19T01:01:00Z',emotionState:{anxiety:-1},emotionReplyContext:audit},
+  ]}});await tick();
+  const panel=()=>descendants(el('state-trend')).find(node=>node.className==='emotion-reply-context');
+  const text=()=>descendants(panel()).map(node=>node.textContent).join(' ');
+  assert.match(text(),/過去の発話の推定/);assert.match(text(),/不安 \+0.75/);
+  assert.match(text(),/心配を整理/);assert.doesNotMatch(text(),/不安 −1.00/);
+  const previous=descendants(el('state-trend')).find(node=>node.tagName==='button' && node.textContent==='前へ');
+  previous.listeners.click();assert.match(text(),/感情参照記録はありません/);
+  assert.doesNotMatch(text(),/不安 \+0.75/);
+});
+
 test('selected-day intraday charts switch metrics locally and clear on date reload or logout',async()=>{
   const {el,requests,healthRequests,submit,tokenListener}=await setup();
   el('body-tab').listeners.click();
@@ -987,6 +1079,60 @@ test('timeline reads wait for the body tab and reuse cached days until explicit 
   el('physical-refresh').listeners.click();
   healthRequests[3].resolve(healthSnapshot(day,{heartRate:90}));await settle();
   assert.equal(reads.length,12,'explicit refresh reloads the selected timeline');
+});
+
+test('a fresh daily snapshot invalidates an older timeline even without explicit refresh',async()=>{
+  const {el,requests,healthRequests,submit,context}=await setup();
+  el('body-tab').listeners.click();
+  let revision='old',steps=100;
+  const reads=[];
+  const snapshot=data=>({exists:()=>true,data:()=>data});
+  context.getDocFromServer=async ref=>{
+    reads.push(ref.path);
+    const day=ref.path.split('/')[3],at=time=>({toMillis:()=>Date.parse(`${day}T${time}+09:00`)});
+    if(ref.path.split('/').length===4)return snapshot({schemaVersion:2,revision,chunkPrefix:`${revision}_`,chunkCount:1,recordCount:1,endAt:at('23:59:00')});
+    return snapshot({index:0,revision,records:[{type:'steps',value:steps,startAt:at('09:00:00'),endAt:at('09:15:00')}]});
+  };
+  const settle=async()=>{for(let i=0;i<8;i++)await tick();};
+  el('target-login-id').value='target';submit();requests[0].resolve({data:sample('target')});await tick();
+  const day=el('physical-date').value;
+  const daily=()=>healthSnapshot(day,{steps,timeline:{version:2,revision,chunkPrefix:`${revision}_`},
+    updatedAt:{toDate:()=>new Date(`${day}T12:00:00+09:00`)}});
+  healthRequests[0].resolve(daily());await settle();
+  assert.equal(reads.length,3);
+  assert.ok(descendants(el('physical-timeline')).some(node=>/09:00.*100歩/.test(node.attributes['aria-label']??'')));
+  // The totals may stay unchanged while the published detail revision changes.
+  revision='new';
+  el('physical-week').listeners.click();healthRequests[1].resolve(daily());await settle();
+  assert.equal(reads.length,6,'new detail revision must be revalidated instead of reusing old chunks');
+  // Also invalidate older records when the sync time changes without a pointer.
+  revision='latest';steps=200;
+  el('physical-week').listeners.click();healthRequests[2].resolve(healthSnapshot(day,{steps,
+    updatedAt:{toDate:()=>new Date(`${day}T13:00:00+09:00`)}}));await settle();
+  assert.equal(reads.length,9);
+  assert.equal(el('physical').children[0].children[1].textContent,'200歩');
+  assert.ok(descendants(el('physical-timeline')).some(node=>/09:00.*200歩/.test(node.attributes['aria-label']??'')));
+  assert.ok(!descendants(el('physical-timeline')).some(node=>/09:00.*100歩/.test(node.attributes['aria-label']??'')));
+});
+
+test('updated legacy embedded detail replaces cached data even when daily totals are unchanged',async()=>{
+  const {el,requests,healthRequests,submit,context}=await setup();
+  el('body-tab').listeners.click();
+  let reads=0;
+  context.getDocFromServer=async()=>{reads++;return {exists:()=>false};};
+  el('target-login-id').value='target';submit();requests[0].resolve({data:sample('target')});await tick();
+  const day=el('physical-date').value;
+  const daily=value=>healthSnapshot(day,{steps:300,timeline:{version:1,steps:[{
+    startAt:`${day}T09:00:00+09:00`,endAt:`${day}T10:00:00+09:00`,value,
+  }]}});
+  healthRequests[0].resolve(daily(100));await tick();
+  assert.equal(reads,1);
+  el('physical-week').listeners.click();healthRequests[1].resolve(daily(200));await tick();
+  assert.equal(reads,2);
+  assert.ok(descendants(el('physical-timeline')).some(node=>/09:00.*200歩/.test(node.attributes['aria-label']??'')));
+  el('physical-timeline-field').value='heartRate';el('physical-timeline-field').listeners.change();
+  el('physical-timeline-field').value='steps';el('physical-timeline-field').listeners.change();
+  assert.equal(reads,2,'metric changes still reuse the same embedded source');
 });
 
 test('timeline permission error retains daily totals and does not advise reinstalling the Android app',async()=>{
